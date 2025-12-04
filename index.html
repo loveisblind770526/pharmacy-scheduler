@@ -1,0 +1,993 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>排班系統 V1.0</title> <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script> 
+    <script src="https://cdn.sheetjs.com/xlsx-0.19.3/package/dist/xlsx.full.min.js"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    
+    <style>
+        body { font-family: 'Microsoft JhengHei', sans-serif; background-color: #f8fafc; }
+
+        /* 基礎月曆佈局 */
+        .calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+        .calendar-cell { 
+            min-height: 160px;
+            transition: all 0.2s; 
+            cursor: pointer; 
+            background-color: white; 
+            border: 1px solid #e2e8f0; 
+            display: flex; 
+            flex-direction: column; 
+            position: relative;
+        }
+        .calendar-cell:hover { transform: translateY(-2px); box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); z-index: 10; border-color: #3b82f6; }
+        
+        /* 週末/休假標記 */
+        .is-weekday { border: 3px solid #10b981 !important; background-color: #f0fdf4; } 
+        .is-weekend { border: 3px solid #ef4444 !important; background-color: #fef2f2; } 
+        .is-closed { background-color: #f1f5f9 !important; opacity: 0.8; border: 1px dashed #cbd5e1 !important; }
+
+        /* 日期與時間標頭 */
+        .day-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center; 
+            margin-bottom: 4px; 
+            padding: 4px 6px 2px 6px;
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        .date-wrapper {
+            display: flex;
+            align-items: baseline; 
+            gap: 6px; 
+        }
+
+        /* 班別行 */
+        .shift-row { 
+            font-size: 0.75rem; 
+            margin-bottom: 2px; 
+            padding: 4px 6px; 
+            border-radius: 4px; 
+            display: flex; 
+            flex-direction: column; 
+            line-height: 1.2; 
+            position: relative;
+        }
+        
+        .shift-filled { color: #1e40af; border: 1px solid transparent; } 
+        .time-text { font-size: 0.65rem; opacity: 0.8; font-family: monospace; }
+        .shift-empty { border: 1px dashed #fca5a5; background-color: #fff7f7; }
+
+        .unassigned-indicator {
+            position: absolute;
+            top: 5px;
+            right: 5px;
+            font-size: 1rem;
+            color: #ef4444;
+            font-weight: bold;
+        }
+        
+        /* 職位標籤 */
+        .role-badge {
+            font-size: 10px; 
+            font-weight: 600; 
+            padding: 1px 4px; 
+            border-radius: 9999px; 
+            margin-left: 4px; 
+            display: inline-block; 
+            line-height: 1;
+        }
+        .role-badge.pharmacist { background-color: #bfdbfe; color: #1e40af; }
+        .role-badge.assistant { background-color: #d1fae5; color: #065f46; }
+
+        .operating-hours-box { display: flex; align-items: center; background-color: #ecfdf5; padding: 16px; border-radius: 8px; border: 1px solid #a7f3d0; margin-bottom: 20px; }
+
+        .shift-edit-grid { 
+            display: grid; 
+            grid-template-columns: 100px 150px 100px 100px 80px 1fr; 
+            gap: 10px; 
+            align-items: center;
+        }
+    </style>
+</head>
+<body>
+
+<div id="app" class="min-h-screen flex flex-col">
+    
+    <nav class="bg-white shadow-sm sticky top-0 z-30 border-b">
+        <div class="container mx-auto px-4 h-16 flex justify-between items-center">
+            <div class="flex items-center gap-6">
+                <div class="text-xl font-bold text-slate-800"><i class="fa-solid fa-calendar-check text-blue-600 mr-2"></i>排班系統</div>
+                <div class="hidden md:flex space-x-2">
+                    <button @click="currentView = 'calendar'" :class="['px-3 py-1.5 rounded-md text-sm font-medium transition', currentView === 'calendar' ? 'bg-green-100 text-green-800' : 'text-gray-500 hover:bg-gray-100']">排班月曆</button>
+                    <button @click="currentView = 'staff'" :class="['px-3 py-1.5 rounded-md text-sm font-medium transition', currentView === 'staff' ? 'bg-green-100 text-green-800' : 'text-gray-500 hover:bg-gray-100']">人員管理</button>
+                </div>
+            </div>
+            <div class="flex items-center gap-3">
+                <input type="month" v-model="currentMonth" @change="generateCalendar" class="border rounded px-2 py-1 text-sm bg-gray-50">
+                
+                <button @click="clearMonthShifts" class="bg-red-500 hover:bg-red-600 text-white px-3 py-1.5 rounded text-sm shadow flex items-center transition">
+                    <i class="fa-solid fa-trash-can mr-1"></i> 清除本月排班
+                </button>
+
+                <button @click="exportToExcel" class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded text-sm shadow flex items-center">
+                    <i class="fa-solid fa-file-excel mr-1"></i> 匯出
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <main class="container mx-auto p-4 flex-grow grid grid-cols-1 lg:grid-cols-12 gap-6">
+        
+        <div class="lg:col-span-10">
+            <div v-if="currentView === 'calendar'" class="bg-white p-4 rounded-xl shadow-sm border">
+                <div class="grid grid-cols-7 mb-2 text-center text-sm font-bold text-gray-500">
+                    <div class="text-red-500">日</div><div>一</div><div>二</div><div>三</div><div>四</div><div>五</div><div class="text-red-500">六</div>
+                </div>
+
+                <div class="calendar-grid">
+                    <div v-for="n in paddingDays" :key="'pad-'+n"></div>
+                    
+                    <div v-for="day in calendarDays" :key="day.fullDate" 
+                         @click="openDayEditor(day)"
+                         class="calendar-cell rounded p-1 relative overflow-hidden"
+                         :class="{
+                             'is-weekday': !day.isHoliday && !day.isSunday && !day.isSaturday && day.isOpen,
+                             'is-weekend': (day.isHoliday || day.isSunday || day.isSaturday) && day.isOpen,
+                             'is-closed': !day.isOpen
+                         }">
+                        
+                        <div class="day-header">
+                            <div class="date-wrapper">
+                                <span class="font-bold text-lg leading-none" :class="{'text-red-600': day.isHoliday || day.isSunday}">{{ day.date }}</span>
+                                <span v-if="day.isOpen && day.operatingHours" class="text-[10px] text-gray-500 font-mono tracking-tighter">
+                                    {{ formatMinutesToTime(day.operatingHours.start) }}-{{ formatMinutesToTime(day.operatingHours.end) }}
+                                </span>
+                            </div>
+                            <div class="flex gap-1">
+                                <span v-if="day.isHoliday" class="text-[10px] bg-red-500/80 text-white px-1 rounded">假</span>
+                                <span v-if="!day.isOpen" class="text-[10px] bg-gray-500/80 text-white px-1 rounded">休</span>
+                            </div>
+                        </div>
+
+                        <div v-if="day.isOpen" class="flex-col flex gap-1 overflow-hidden p-1">
+                            <div v-for="(shift, idx) in day.shifts" :key="idx" 
+                                 class="shift-row"
+                                 :class="shift.staff ? 'shift-filled' : 'shift-empty'">
+                                
+                                <div class="flex justify-between items-center w-full">
+                                    <span class="font-bold truncate flex items-center justify-start text-xs">
+                                        {{ shift.name }}: 
+                                        <span class="ml-1 text-gray-800" :class="shift.staff ? 'font-semibold' : 'text-red-500'">
+                                            {{ shift.staff || '未排' }}
+                                        </span>
+                                        <span v-if="shift.staff" 
+                                              class="role-badge" 
+                                              :class="getStaffRole(shift.staff) === '藥師' ? 'pharmacist' : 'assistant'">
+                                            {{ getStaffRole(shift.staff) }}
+                                        </span>
+                                    </span>
+                                    
+                                    <span v-if="!shift.staff" class="unassigned-indicator">?</span>
+                                </div>
+                                
+                                <div class="time-text text-left mt-0.5 flex justify-between w-full" 
+                                    v-if="shift.staff && shift.time && typeof shift.time.start === 'number' && shift.time.start !== null">
+                                    <span>{{ formatMinutesToTime(shift.time.start) }}-{{ formatMinutesToTime(shift.time.end) }}</span>
+                                    <span class="font-bold text-gray-700 ml-auto">
+                                        ({{ calculateHours(shift.time.start, shift.time.end) }} hr)
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div v-if="currentView === 'staff'" class="bg-white p-6 rounded-xl shadow border">
+                 <h2 class="text-xl font-bold mb-4 text-gray-700">人員管理</h2>
+                <div class="flex gap-2 mb-6 bg-gray-50 p-3 rounded">
+                    <input v-model="newStaffName" placeholder="姓名" class="border rounded p-2 flex-grow">
+                    <select v-model="newStaffRole" class="border rounded p-2 bg-white">
+                        <option value="藥師">藥師</option><option value="助理">助理</option>
+                    </select>
+                    <button @click="addStaff" class="bg-green-600 text-white px-4 rounded hover:bg-green-700">新增</button>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div v-for="(staff, index) in staffList" :key="index" class="flex items-center justify-between p-3 border rounded hover:bg-gray-50">
+                        <div v-if="!staff.editing">
+                            <span class="font-bold text-gray-800">{{ staff.name }}</span>
+                            <span class="role-badge" :class="staff.role === '藥師' ? 'pharmacist' : 'assistant'">{{ staff.role }}</span>
+                        </div>
+                        <div v-else class="flex gap-2">
+                            <input v-model="staff.name" class="border rounded px-2 py-1 w-20 text-sm">
+                            <select v-model="staff.role" class="border rounded px-2 py-1 text-sm">
+                                <option value="藥師">藥師</option><option value="助理">助理</option>
+                            </select>
+                        </div>
+                        <div class="flex gap-1">
+                             <button @click="staff.editing = !staff.editing" class="text-gray-400 hover:text-blue-600 p-1"><i :class="staff.editing ? 'fa-solid fa-check' : 'fa-solid fa-pen'"></i></button>
+                             <button @click="removeStaff(index)" class="text-gray-400 hover:text-red-600 p-1"><i class="fa-solid fa-trash"></i></button>
+                        </div>
+                    </div>
+                </div>
+                <div class="mt-6 border-t pt-4">
+                    <button @click="clearLocalStorage" class="w-full text-sm text-red-600 border border-red-200 py-2 rounded hover:bg-red-50 transition">
+                        <i class="fa-solid fa-radiation"></i> 清除所有儲存資料
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div class="lg:col-span-2">
+             <div v-if="currentView === 'calendar'" class="sticky top-24 space-y-4">
+                
+                <div class="bg-blue-500 text-white rounded-xl shadow-sm p-3">
+                    <h3 class="font-bold text-base mb-1 flex items-center">
+                        <i class="fa-solid fa-hourglass-start mr-1.5"></i>應上時數
+                    </h3>
+                    <p class="text-3xl font-extrabold">{{ requiredHours }} <span class="text-xs font-normal">小時</span></p>
+                    <p class="text-[10px] opacity-80 mt-1">工作日: {{ requiredDays }} 天</p>
+                </div>
+
+                <div class="bg-white rounded-xl shadow-sm border p-3">
+                    <h3 class="font-bold text-gray-700 mb-2 flex items-center border-b pb-2 text-sm">
+                        <i class="fa-solid fa-chart-pie text-green-600 mr-1.5"></i>即時統計
+                    </h3>
+                    <div class="text-xs text-gray-500 mb-3">目標: {{ requiredHours }} hr</div>
+                    <div class="space-y-3 overflow-y-auto max-h-[calc(100vh-350px)] custom-scrollbar">
+                        <div v-for="stat in staffStats" :key="stat.name" class="p-2 border rounded hover:bg-gray-50 transition">
+                            <div class="flex justify-between items-center mb-1">
+                                <span class="font-bold text-gray-800 text-sm">{{ stat.name }}</span>
+                                <span class="role-badge" :class="stat.role==='藥師'?'pharmacist':'assistant'">{{ stat.role }}</span>
+                            </div>
+                            <div class="flex justify-between text-xs text-gray-600 bg-gray-100 px-1 py-0.5 rounded">
+                                <div class="flex gap-1"><span>{{ stat.count }} 班</span></div>
+                                <span class="font-bold" :class="stat.hours >= requiredHours ? 'text-green-600' : 'text-orange-500'">{{ stat.hours }} hr</span>
+                            </div>
+                            <div class="w-full bg-gray-200 rounded-full h-1 mt-1">
+                                <div class="bg-green-500 h-1 rounded-full" :style="{ width: Math.min((stat.hours / requiredHours)*100, 100) + '%' }"></div>
+                            </div>
+                        </div>
+                        <div v-if="staffStats.length === 0" class="text-center text-gray-400 text-xs py-2">無資料</div>
+                    </div>
+                </div>
+             </div>
+        </div>
+    </main>
+
+    <div v-if="editingDay" class="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex justify-center items-center p-4" @click.self="closeDayEditor">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col max-h-[95vh]">
+            <div class="bg-gradient-to-r from-slate-700 to-slate-800 text-white p-4 flex justify-between items-center">
+                <div>
+                    <span class="text-2xl font-bold mr-2">{{ editingDay.date }}</span>
+                    <span class="text-sm opacity-80">{{ editingDay.fullDate }} ({{ editingDay.dayOfWeek }})</span>
+                </div>
+                <div class="flex gap-2">
+                    <label class="flex items-center cursor-pointer bg-white/10 px-2 py-1 rounded hover:bg-white/20">
+                        <input type="checkbox" v-model="editingDay.isOpen" class="w-4 h-4 text-blue-600 rounded">
+                        <span class="ml-2 text-sm">營業</span>
+                    </label>
+                    <label class="flex items-center cursor-pointer bg-red-500/20 px-2 py-1 rounded hover:bg-red-500/40">
+                        <input type="checkbox" v-model="editingDay.isHoliday" class="w-4 h-4 text-red-500 rounded">
+                        <span class="ml-2 text-sm">國定假</span>
+                    </label>
+                    <button @click="closeDayEditor" class="ml-2 text-white/50 hover:text-white"><i class="fa-solid fa-xmark text-xl"></i></button>
+                </div>
+            </div>
+
+            <div class="p-6 overflow-y-auto" v-if="editingDay.isOpen">
+                
+                <div class="operating-hours-box flex-col items-stretch">
+                    <div class="flex justify-between items-center mb-3">
+                        <label class="font-bold text-green-700 text-base flex items-center whitespace-nowrap">
+                            <i class="fa-solid fa-store mr-2"></i>本日營業時間：
+                        </label>
+                        <div class="flex gap-3 items-center">
+                             <input type="text" 
+                                   :value="operatingStartTime"
+                                   @blur="updateOperatingTimeInput('start', $event.target.value)"
+                                   placeholder="08:00"
+                                   maxlength="5"
+                                   class="p-2 border rounded-lg text-sm text-center bg-white/70 font-mono focus:border-green-500"
+                                   :class="{'border-red-500': editingDay.operatingHoursError && editingDay.operatingHoursError.start}"
+                                   >
+                            <span class="font-bold text-green-700">至</span>
+                             <input type="text" 
+                                   :value="operatingEndTime"
+                                   @blur="updateOperatingTimeInput('end', $event.target.value)"
+                                   placeholder="21:00"
+                                   maxlength="5"
+                                   class="p-2 border rounded-lg text-sm text-center bg-white/70 font-mono focus:border-green-500"
+                                   :class="{'border-red-500': editingDay.operatingHoursError && editingDay.operatingHoursError.end}"
+                                   >
+                        </div>
+                    </div>
+                    
+                    <p class="text-xs text-gray-500 mt-1" :class="{'text-red-500': editingDay.operatingHoursError && (editingDay.operatingHoursError.start || editingDay.operatingHoursError.end)}">
+                         請輸入 HH:MM 格式的時間。
+                         <span v-if="editingDay.operatingHoursError && (editingDay.operatingHoursError.start || editingDay.operatingHoursError.end)" class="font-bold">時間格式錯誤！</span>
+                    </p>
+                </div>
+
+                <div class="flex justify-between items-center mb-4 border-b pb-2">
+                    <h3 class="font-bold text-lg text-gray-700">排班列表</h3>
+                    <button @click="clearAllShifts" class="text-red-500 hover:text-red-700 text-sm font-medium transition">
+                        <i class="fa-solid fa-eraser mr-1"></i>一鍵清除本日所有排班
+                    </button>
+                </div>
+
+                <div class="space-y-4">
+                    <div class="shift-edit-grid font-bold text-xs text-gray-500 border-b pb-1">
+                        <div class="text-left">班別名稱</div>
+                        <div class="text-center">排班人員</div>
+                        <div class="text-center">起(HH:MM)</div>
+                        <div class="text-center">至(HH:MM)</div>
+                        <div class="text-right">總時數</div>
+                        <div></div> 
+                    </div>
+
+                    <div v-for="(shift, idx) in editingDay.shifts" :key="idx" 
+                         class="p-3 border rounded-lg transition-all"
+                         :class="shift.staff ? 'border-blue-300 bg-blue-50/50' : 'border-gray-200 hover:border-blue-300'">
+                        
+                        <div class="shift-edit-grid">
+                            
+                            <span class="font-semibold text-gray-600 text-sm text-left">{{ shift.name }}</span>
+
+                            <select v-model="shift.staff" class="w-full p-2 border rounded-lg bg-white focus:ring-2 focus:ring-blue-500 outline-none text-sm text-center"
+                                    :class="{'text-gray-400': !shift.staff, 'text-gray-900 font-semibold': shift.staff}"
+                                    @change="saveData">
+                                <option value="">-- 未排 --</option>
+                                <option v-for="staff in staffList" :key="staff.name" :value="staff.name">
+                                    {{ staff.name }} ({{ staff.role }})
+                                </option>
+                            </select>
+
+                            <input type="text" 
+                                   :value="shift.time.start === null ? '' : formatMinutesToTime(shift.time.start)"
+                                   @blur="updateShiftTimeInput(shift, 'start', $event.target.value)"
+                                   placeholder="08:00"
+                                   maxlength="5"
+                                   class="p-2 border rounded-lg text-sm text-center bg-white/70 font-mono focus:border-blue-500"
+                                   :class="{'border-red-500': shift.timeError && shift.timeError.start}"
+                                   >
+
+                            <input type="text" 
+                                   :value="shift.time.end === null ? '' : formatMinutesToTime(shift.time.end)"
+                                   @blur="updateShiftTimeInput(shift, 'end', $event.target.value)"
+                                   placeholder="21:00"
+                                   maxlength="5"
+                                   class="p-2 border rounded-lg text-sm text-center bg-white/70 font-mono focus:border-blue-500"
+                                   :class="{'border-red-500': shift.timeError && shift.timeError.end}"
+                                   >
+                            
+                            <span class="font-bold text-gray-600 text-sm text-right pr-2">
+                                {{ shift.time.start !== null && shift.time.end !== null ? calculateHours(shift.time.start, shift.time.end) : 0.0 }} hr
+                            </span>
+                             
+                            <span v-if="shift.timeError && (shift.timeError.start || shift.timeError.end)" class="text-red-500 text-[10px] whitespace-nowrap">時間錯誤</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <div v-else class="p-10 text-center text-gray-400">
+                <i class="fa-solid fa-store-slash text-4xl mb-3"></i><br>
+                <p class="font-bold">本日店休</p>
+                <p class="text-sm mt-1">請勾選上方「營業」以修改排班</p>
+            </div>
+
+            <div class="bg-gray-50 p-4 border-t flex justify-end">
+                <button @click="closeDayEditor" class="bg-slate-700 text-white px-6 py-2 rounded hover:bg-slate-800 font-medium shadow">完成設定</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const { createApp, ref, watch, onMounted, computed } = Vue;
+    // 3. STORAGE_KEY 統一為 V1.0
+    const STORAGE_KEY = 'schedulerDataV10'; 
+    
+    // --- 輔助函數 ---
+    const DEFAULT_OPEN_MINUTES = 8 * 60; // 08:00
+    const DEFAULT_CLOSE_MINUTES = 21 * 60; // 21:00
+
+    function formatMinutesToTime(totalMinutes) {
+        if (typeof totalMinutes !== 'number' || isNaN(totalMinutes) || totalMinutes === null) return '';
+        const hours = Math.floor(totalMinutes / 60) % 24; 
+        const minutes = totalMinutes % 60;
+        return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+    }
+
+    const calculateHours = (startMinutes, endMinutes) => {
+        if (typeof startMinutes !== 'number' || typeof endMinutes !== 'number' || startMinutes === null || endMinutes === null) return 0.0;
+        
+        let diff = (endMinutes / 60) - (startMinutes / 60);
+        if (diff < 0) diff += 24; 
+        
+        return Math.round(diff * 10) / 10; 
+    };
+    
+    function timeToMinutes(timeStr) {
+        if (!timeStr || typeof timeStr !== 'string') return null;
+        const parts = timeStr.match(/^(\d{1,2}):(\d{2})$/);
+        if (!parts) return null;
+        const hours = parseInt(parts[1], 10);
+        const minutes = parseInt(parts[2], 10);
+        
+        if (hours > 23 || minutes > 59) return null;
+
+        return hours * 60 + minutes;
+    }
+
+
+    // 預設資料設定 (已移除預設人員)
+    const createDefaultData = () => ({
+        currentView: 'calendar',
+        currentMonth: new Date().toISOString().slice(0, 7),
+        staffList: [], // 3. 移除預設人員
+        calendarDays: [],
+        paddingDays: 0,
+        editingDay: null,
+        newStaffName: "", newStaffRole: "藥師"
+    });
+
+    const app = createApp({
+        data() {
+            const defaultData = createDefaultData();
+            // 載入資料時，只嘗試載入 V1.0 的 Key，不再嘗試舊版
+            const loadedData = this.loadData(STORAGE_KEY);
+            
+            return {
+                ...defaultData,
+                ...loadedData,
+                calendarDaysMap: loadedData?.calendarDaysMap || {}, 
+                calendarDays: loadedData?.calendarDays || [], 
+            };
+        },
+        computed: {
+            operatingStartTime() {
+                if (!this.editingDay) return '';
+                return this.editingDay.operatingHours.start === null ? formatMinutesToTime(DEFAULT_OPEN_MINUTES) : formatMinutesToTime(this.editingDay.operatingHours.start);
+            },
+            operatingEndTime() {
+                if (!this.editingDay) return '';
+                return this.editingDay.operatingHours.end === null ? formatMinutesToTime(DEFAULT_CLOSE_MINUTES) : formatMinutesToTime(this.editingDay.operatingHours.end);
+            },
+            requiredDays() { 
+                if (!this.calendarDays || this.calendarDays.length === 0) return 0;
+                // 計算平日天數 (週一到週五，非國定假)
+                return this.calendarDays.filter(day => {
+                    if (day.isSaturday || day.isSunday) return false;
+                    if (day.isHoliday) return false;
+                    return true;
+                }).length;
+            },
+            requiredHours() { 
+                return Math.round(this.requiredDays * 8 * 10) / 10; // 假設每日工時 8 小時
+            },
+            staffStats() { 
+                const stats = {};
+                this.staffList.forEach(s => stats[s.name] = { name: s.name, role: s.role, count: 0, hours: 0 });
+                
+                this.calendarDays.forEach(day => {
+                    if (!day.isOpen) return;
+                    if (Array.isArray(day.shifts)) {
+                         day.shifts.forEach(shift => {
+                            if (shift.staff && stats[shift.staff]) {
+                                if (shift.time && shift.time.start !== null && shift.time.end !== null) {
+                                     stats[shift.staff].count++;
+                                     stats[shift.staff].hours += calculateHours(shift.time.start, shift.time.end);
+                                }
+                            }
+                        });
+                    }
+                });
+                
+                Object.values(stats).forEach(stat => {
+                    stat.hours = Math.round(stat.hours * 10) / 10; // 保留一位小數
+                });
+                return Object.values(stats);
+            }
+        },
+        watch: {
+            // 優化: 只監聽一次即可
+            staffList: { handler() { this.saveData(); }, deep: true },
+            calendarDays: { handler() { this.saveData(); }, deep: true },
+            currentMonth() { this.generateCalendar(); },
+            currentView() { this.saveData(); }
+        },
+        mounted() {
+            this.generateCalendar();
+        },
+        methods: {
+            formatMinutesToTime: formatMinutesToTime,
+            calculateHours: calculateHours,
+            timeToMinutes: timeToMinutes,
+
+            updateOperatingTimeInput(type, timeStr) {
+                const minutes = this.timeToMinutes(timeStr);
+                const errorKey = type === 'start' ? 'start' : 'end';
+                // 初始化錯誤物件
+                this.editingDay.operatingHoursError = this.editingDay.operatingHoursError || { start: false, end: false };
+
+                if (minutes === null && timeStr !== "") {
+                    this.editingDay.operatingHoursError[errorKey] = true;
+                } else {
+                    this.editingDay.operatingHoursError[errorKey] = false;
+                    this.editingDay.operatingHours[type] = minutes;
+
+                    // 檢查時間範圍邏輯
+                    if (this.editingDay.operatingHours.start !== null && this.editingDay.operatingHours.end !== null && 
+                        this.calculateHours(this.editingDay.operatingHours.start, this.editingDay.operatingHours.end) <= 0) {
+                         alert("營業開始時間必須早於結束時間！");
+                         this.editingDay.operatingHoursError[errorKey] = true; 
+                    }
+                } 
+                
+                if (timeStr === "") {
+                    this.editingDay.operatingHours[type] = null;
+                }
+                this.saveData();
+            },
+
+            updateShiftTimeInput(shift, type, timeStr) {
+                const minutes = this.timeToMinutes(timeStr);
+                const timeError = shift.timeError || { start: false, end: false };
+
+                if (minutes === null && timeStr !== "") {
+                    timeError[type] = true;
+                } else {
+                    timeError[type] = false;
+                    shift.time[type] = minutes; 
+
+                    // 檢查時間範圍邏輯
+                    if (shift.time.start !== null && shift.time.end !== null) {
+                        const hours = this.calculateHours(shift.time.start, shift.time.end);
+                        if (hours <= 0) {
+                            alert("開始時間不能等於或晚於結束時間！");
+                            timeError[type] = true; 
+                        }
+                        if (hours > 20) { // 限制單一班別不超過 20 小時
+                            alert("排班時數過長！請檢查是否跨日。");
+                            timeError[type] = true; 
+                        }
+                    }
+                }
+                shift.timeError = timeError;
+                this.saveData();
+            },
+            
+            clearAllShifts() {
+                if (!this.editingDay) return;
+                if (confirm(`確定要清除 ${this.editingDay.fullDate} 所有的排班人員和時間嗎？`)) {
+                    this.editingDay.shifts.forEach(shift => {
+                        shift.staff = "";
+                        shift.time.start = null; 
+                        shift.time.end = null; 
+                    });
+                    this.saveData();
+                }
+            },
+            
+            clearMonthShifts() {
+                if (confirm(`【警告：清除動作不可逆！】\n\n您確定要清除 ${this.currentMonth} 這個月所有的排班人員和時間資料嗎？\n\nYES：繼續執行清除\nNO：我在想一想`)) {
+                    this.calendarDays.forEach(day => {
+                        day.shifts.forEach(shift => {
+                            shift.staff = "";
+                            shift.time.start = null; 
+                            shift.time.end = null;
+                        });
+                        // 重設營業時間為 null
+                        day.operatingHours.start = null; 
+                        day.operatingHours.end = null;
+                    });
+                    this.saveData();
+                    alert(`${this.currentMonth} 的排班資料已清除完成！`);
+                    this.generateCalendar(); 
+                }
+            },
+            
+            loadData(key) { 
+                try {
+                    const storedData = localStorage.getItem(key);
+                    if (storedData) {
+                        const parsedData = JSON.parse(storedData);
+                        const loadedState = {};
+                        
+                        // 優化: 精簡 loadedState 初始化
+                        loadedState.currentView = parsedData.currentView || 'calendar';
+                        loadedState.currentMonth = parsedData.currentMonth || new Date().toISOString().slice(0, 7);
+                        loadedState.staffList = parsedData.staffList || [];
+                        
+                        const daysMap = {};
+                        loadedState.calendarDays = parsedData.calendarDays || [];
+                        const defaultShiftNames = ["人員1", "人員2", "人員3", "人員4"]; 
+                        
+                        loadedState.calendarDays.forEach(day => {
+                            day.operatingHours = day.operatingHours || { start: null, end: null }; 
+                            day.operatingHoursError = day.operatingHoursError || { start: false, end: false }; 
+
+                            if (Array.isArray(day.shifts)) {
+                                 day.shifts.forEach((shift, index) => {
+                                     shift.name = shift.name || defaultShiftNames[index] || `班別${index+1}`; 
+                                     shift.time = { 
+                                        start: shift.time?.start ?? null, 
+                                        end: shift.time?.end ?? null 
+                                     };
+                                     shift.timeError = shift.timeError || { start: false, end: false };
+                                 });
+                                 // 確保班別數量一致
+                                 while (day.shifts.length < defaultShiftNames.length) {
+                                     day.shifts.push({ 
+                                        name: defaultShiftNames[day.shifts.length], 
+                                        time: { start: null, end: null }, staff: "", 
+                                        timeError: { start: false, end: false }
+                                     });
+                                 }
+                            } else {
+                                 day.shifts = defaultShiftNames.map(name => ({ 
+                                     name: name, time: { start: null, end: null }, staff: "", 
+                                     timeError: { start: false, end: false } 
+                                 }));
+                            }
+                            daysMap[day.fullDate] = day;
+                        });
+
+                        loadedState.calendarDaysMap = daysMap;
+                        return loadedState;
+                    }
+                } catch (e) {
+                    console.error(`無法從 localStorage (${key}) 載入資料:`, e);
+                    localStorage.removeItem(key); // 清除損壞的資料
+                    return null;
+                }
+                return null;
+            },
+
+            saveData() { 
+                try {
+                    const dataToSave = {
+                        currentView: this.currentView,
+                        currentMonth: this.currentMonth,
+                        // 只儲存名稱和職位，不儲存編輯狀態
+                        staffList: this.staffList.map(s => ({ name: s.name, role: s.role })),
+                        // 只儲存排班必要資訊
+                        calendarDays: this.calendarDays.map(day => ({
+                            fullDate: day.fullDate,
+                            isHoliday: day.isHoliday,
+                            isOpen: day.isOpen,
+                            operatingHours: {
+                                start: day.operatingHours.start,
+                                end: day.operatingHours.end
+                            },
+                            shifts: day.shifts.map(shift => ({
+                                name: shift.name,
+                                staff: shift.staff,
+                                time: { 
+                                    start: shift.time.start, 
+                                    end: shift.time.end 
+                                } 
+                            }))
+                        }))
+                    };
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(dataToSave));
+                    // 優化: 只清除一次性舊版 Key，避免一直重複清除
+                    ['pharmacySchedulerDataV105', 'pharmacySchedulerDataV104', 'pharmacySchedulerDataV103', 'pharmacySchedulerDataV102', 'pharmacySchedulerDataV101', 'pharmacySchedulerDataV100', 'pharmacySchedulerDataV90', 'pharmacySchedulerDataV80', 'pharmacySchedulerDataV704', 'pharmacySchedulerDataV703'].forEach(oldKey => {
+                         localStorage.removeItem(oldKey);
+                    });
+                } catch (e) {
+                    console.error("無法將資料儲存到 localStorage:", e);
+                }
+            },
+
+            getStaffRole(staffName) { 
+                const staff = this.staffList.find(s => s.name === staffName);
+                return staff ? staff.role : '';
+            },
+
+            openDayEditor(day) { 
+                // 確保編輯所需的物件存在
+                day.shifts.forEach(shift => {
+                    shift.timeError = shift.timeError || { start: false, end: false };
+                });
+                day.operatingHoursError = day.operatingHoursError || { start: false, end: false };
+                
+                // 預填預設營業時間
+                if (day.operatingHours.start === null) day.operatingHours.start = DEFAULT_OPEN_MINUTES;
+                if (day.operatingHours.end === null) day.operatingHours.end = DEFAULT_CLOSE_MINUTES;
+
+                this.editingDay = day; 
+            },
+            
+            closeDayEditor() { 
+                if (this.editingDay.shifts.some(s => s.timeError?.start || s.timeError?.end) ||
+                    this.editingDay.operatingHoursError.start || this.editingDay.operatingHoursError.end) {
+                    alert("時間格式錯誤，請修正後再完成設定！");
+                    return;
+                }
+                
+                // 如果人員未排，清除班別時間
+                this.editingDay.shifts.forEach(shift => {
+                    if (!shift.staff) {
+                         shift.time.start = null; 
+                         shift.time.end = null;
+                    }
+                });
+
+                this.editingDay = null; 
+                this.saveData(); 
+            },
+            
+            generateCalendar() {
+                if (!this.currentMonth) return;
+                
+                const [y, m] = this.currentMonth.split('-').map(Number);
+                const daysInMonth = new Date(y, m, 0).getDate();
+                const firstDayOfWeek = new Date(y, m - 1, 1).getDay();
+                const weekMap = ['日', '一', '二', '三', '四', '五', '六'];
+
+                this.paddingDays = firstDayOfWeek;
+                const newCalendarDays = [];
+                const loadedDaysMap = this.calendarDaysMap; 
+                
+                const defaultShiftNames = ["人員1", "人員2", "人員3", "人員4"]; 
+
+                for (let i = 1; i <= daysInMonth; i++) {
+                    const fullDateStr = `${y}/${m}/${i}`;
+                    const d = new Date(y, m - 1, i);
+                    const dayIdx = d.getDay();
+                    
+                    const defaultShifts = defaultShiftNames.map(name => ({
+                        name: name,
+                        time: { start: null, end: null }, 
+                        staff: "",
+                        timeError: { start: false, end: false }
+                    }));
+
+                    let newDay = {
+                        date: i,
+                        dateStr: `${m}/${i}`,
+                        fullDate: fullDateStr,
+                        dayOfWeek: weekMap[dayIdx],
+                        isSunday: dayIdx === 0,
+                        isSaturday: dayIdx === 6,
+                        isHoliday: false,
+                        isOpen: true,
+                        operatingHours: { start: null, end: null }, 
+                        operatingHoursError: { start: false, end: false }, 
+                        shifts: defaultShifts
+                    };
+                    
+                    const savedDayData = loadedDaysMap[fullDateStr];
+
+                    if (savedDayData) {
+                        // 載入基本屬性
+                        Object.assign(newDay, {
+                            isHoliday: savedDayData.isHoliday ?? false,
+                            isOpen: savedDayData.isOpen ?? true,
+                            operatingHours: {
+                                start: savedDayData.operatingHours?.start ?? null,
+                                end: savedDayData.operatingHours?.end ?? null
+                            }
+                        });
+
+                        // 載入班別細節
+                        if (Array.isArray(savedDayData.shifts)) {
+                             newDay.shifts = savedDayData.shifts.map((savedShift, index) => {
+                                const startMin = savedShift.time?.start ?? null; 
+                                const endMin = savedShift.time?.end ?? null;
+                                 
+                                return {
+                                    name: defaultShiftNames[index] || savedShift.name || `班別${index+1}`, 
+                                    staff: savedShift.staff || "",
+                                    time: { start: startMin, end: endMin },
+                                    timeError: { start: false, end: false }
+                                };
+                             });
+                             // 補足預設班別數量
+                             while (newDay.shifts.length < defaultShiftNames.length) {
+                                newDay.shifts.push(defaultShifts[newDay.shifts.length]);
+                             }
+                        }
+                    }
+                    
+                    newCalendarDays.push(newDay);
+                }
+                
+                this.calendarDays = newCalendarDays; 
+                this.calendarDays.forEach(day => {
+                    this.calendarDaysMap[day.fullDate] = day;
+                });
+
+                this.saveData(); 
+            },
+            
+            addStaff() { 
+                const name = this.newStaffName.trim();
+                if (name) {
+                    if (this.staffList.some(s => s.name === name)) {
+                        alert("該人員名稱已存在！");
+                        return;
+                    }
+                    this.staffList.push({ name: name, role: this.newStaffRole, editing: false });
+                    this.newStaffName = "";
+                    this.saveData();
+                }
+            },
+            removeStaff(index) { 
+                if(confirm("確定要刪除此人員嗎？（此動作會清除該人員在排班表中的所有紀錄）")) {
+                    const removedStaffName = this.staffList[index].name;
+                    this.staffList.splice(index, 1); 
+                    
+                    // 從排班表中清除該人員的紀錄
+                    this.calendarDays.forEach(day => {
+                        day.shifts.forEach(shift => {
+                            if (shift.staff === removedStaffName) {
+                                shift.staff = "";
+                                shift.time.start = null; 
+                                shift.time.end = null; 
+                            }
+                        });
+                    });
+                    
+                    this.saveData();
+                }
+            },
+            clearLocalStorage() { 
+                if (confirm("警告：這將永久清除所有儲存的排班數據和人員列表，是否繼續？")) {
+                    // 清除所有相關 Key
+                    const keys = [STORAGE_KEY, 'pharmacySchedulerDataV105', 'pharmacySchedulerDataV104', 'pharmacySchedulerDataV103', 'pharmacySchedulerDataV102', 'pharmacySchedulerDataV101', 'pharmacySchedulerDataV100', 'pharmacySchedulerDataV90', 'pharmacySchedulerDataV80', 'pharmacySchedulerDataV704', 'pharmacySchedulerDataV703'];
+                    keys.forEach(key => localStorage.removeItem(key));
+                    
+                    window.location.reload(); 
+                }
+            },
+            
+            // 匯出 Excel
+            exportToExcel() { 
+                const wb = XLSX.utils.book_new();
+                const RED_COLOR = "FFFF0000"; 
+                const GRAY_BG = "FFF0F0F0"; 
+
+                // 樣式設定輔助函數
+                const setSheetFormats = (sheet, header, data) => {
+                    const fullData = [header, ...data];
+                    
+                    // 設置列寬
+                    const wscols = header.map((_, colIndex) => {
+                        let maxWidth = 0;
+                        fullData.forEach(row => {
+                            const cellValue = row[colIndex] ? String(row[colIndex]) : '';
+                            const width = cellValue.length * 1.5 + 2; 
+                            if (width > maxWidth) { maxWidth = width; }
+                        });
+                        return { wch: Math.min(maxWidth, 50) };
+                    });
+                    sheet['!cols'] = wscols;
+
+                    // 設置週末/假日顏色
+                    const numCols = header.length;
+                    data.forEach((row, rowIndex) => {
+                        const status = row[2]; 
+                        const isHolidayOrWeekend = (status === "週末" || status === "國定假");
+
+                        if (isHolidayOrWeekend) {
+                            for(let j=0; j<numCols; j++) {
+                                const fullCellAddr = XLSX.utils.encode_col(j) + (rowIndex + 2);
+                                const fullCell = sheet[fullCellAddr] = sheet[fullCellAddr] || { t: sheet[fullCellAddr]?.t || 's', v: sheet[fullCellAddr]?.v || '' };
+                                fullCell.s = fullCell.s || {};
+                                fullCell.s.fill = { fgColor: { rgb: GRAY_BG } };
+                                if (j === 2) { fullCell.s.font = { color: { rgb: RED_COLOR }, bold: true }; }
+                            }
+                        }
+                    });
+                    return sheet;
+                };
+
+                // --- Sheet1: 排班表 ---
+                const header1 = ["日期", "星期", "狀態", "營業時間", "人員1", "人員2", "人員3", "人員4"]; 
+                const data1 = this.calendarDays.map(day => {
+                    const status = !day.isOpen ? "休息" : (day.isHoliday ? "國定假" : (day.isSunday||day.isSaturday ? "週末" : "平日"));
+                    const operatingTimeStr = day.isOpen && day.operatingHours.start !== null && day.operatingHours.end !== null ? 
+                        `${this.formatMinutesToTime(day.operatingHours.start)}-${this.formatMinutesToTime(day.operatingHours.end)}` : "--";
+                    const row = [day.fullDate, day.dayOfWeek, status, operatingTimeStr];
+                    
+                    day.shifts.forEach(shift => {
+                        const role = this.getStaffRole(shift.staff);
+                        const hasTime = shift.time?.start !== null && shift.time?.end !== null;
+                        
+                        if (!day.isOpen) { row.push("--"); } 
+                        else if (shift.staff && hasTime) {
+                            const hours = this.calculateHours(shift.time.start, shift.time.end);
+                            const timeStr = `${this.formatMinutesToTime(shift.time.start)}-${this.formatMinutesToTime(shift.time.end)}`;
+                            row.push(`${shift.staff} (${role}) ${timeStr} (${hours}hr)`); 
+                        } else if (hasTime) {
+                            const timeStr = `${this.formatMinutesToTime(shift.time.start)}-${this.formatMinutesToTime(shift.time.end)}`;
+                            row.push(`【缺人】${timeStr}`);
+                        } else {
+                            row.push("未排班/未定時間");
+                        }
+                    });
+                    return row;
+                });
+                let sheet1 = XLSX.utils.aoa_to_sheet([header1, ...data1]);
+                sheet1 = setSheetFormats(sheet1, header1, data1);
+
+
+                // --- Sheet2: 人員排班總覽 ---
+                const staffNames = this.staffList.map(s => s.name);
+                const header2 = ["日期", "星期", "狀態", "營業時間", ...staffNames];
+
+                const data2 = this.calendarDays.map(day => {
+                    const status = !day.isOpen ? "休息" : (day.isHoliday ? "國定假" : (day.isSunday||day.isSaturday ? "週末" : "平日"));
+                    const operatingTimeStr = day.isOpen && day.operatingHours.start !== null && day.operatingHours.end !== null ? 
+                        `${this.formatMinutesToTime(day.operatingHours.start)}-${this.formatMinutesToTime(day.operatingHours.end)}` : "店休";
+                    const baseRow = [day.fullDate, day.dayOfWeek, status, operatingTimeStr];
+                    
+                    const staffShiftMap = {};
+                    staffNames.forEach(name => staffShiftMap[name] = []);
+
+                    if (day.isOpen) {
+                        day.shifts.forEach(shift => {
+                            const hasTime = shift.time?.start !== null && shift.time?.end !== null;
+                            if (shift.staff && staffShiftMap[shift.staff] && hasTime) {
+                                const hours = this.calculateHours(shift.time.start, shift.time.end);
+                                const timeStr = `${this.formatMinutesToTime(shift.time.start)}-${this.formatMinutesToTime(shift.time.end)}`;
+                                staffShiftMap[shift.staff].push(`${shift.name}: ${timeStr} (${hours}hr)`);
+                            }
+                        });
+                    }
+
+                    staffNames.forEach(name => {
+                        if (!day.isOpen) { baseRow.push("店休"); } 
+                        else if (staffShiftMap[name].length > 0) { baseRow.push(staffShiftMap[name].join(' / ')); } 
+                        else { baseRow.push("無排班"); }
+                    });
+                    return baseRow;
+                });
+                
+                let sheet2 = XLSX.utils.aoa_to_sheet([header2, ...data2]);
+                setSheetFormats(sheet2, header2, data2);
+
+
+                // --- Sheet3: 統計 ---
+                const statsHeader = ["姓名", "職位", "總班數", "總時數", "時數目標"];
+                const statsData = this.staffStats.map(s => [s.name, s.role, s.count, s.hours, this.requiredHours]);
+                let sheet3 = XLSX.utils.aoa_to_sheet([statsHeader, ...statsData]);
+
+                const setColumnWidths = (sheet, data) => {
+                    const wscols = data[0].map((_, colIndex) => {
+                        let maxWidth = 0;
+                        data.forEach(row => {
+                            const cellValue = row[colIndex] ? String(row[colIndex]) : '';
+                            const width = cellValue.length * 1.5 + 2; 
+                            if (width > maxWidth) { maxWidth = width; }
+                        });
+                        return { wch: Math.min(maxWidth, 50) };
+                    });
+                    sheet['!cols'] = wscols;
+                };
+                setColumnWidths(sheet3, [statsHeader, ...statsData]); 
+
+
+                // --- 建立並匯出檔案 ---
+                XLSX.utils.book_append_sheet(wb, sheet1, "排班表");
+                XLSX.utils.book_append_sheet(wb, sheet2, "人員排班總覽");
+                XLSX.utils.book_append_sheet(wb, sheet3, "統計");
+
+                XLSX.writeFile(wb, `排班表_${this.currentMonth}_V1.0.xlsx`, { bookType: 'xlsx' });
+            }
+        }
+    });
+
+    app.mount('#app');
+</script>
+</body>
+</html>
